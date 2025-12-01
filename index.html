@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Anti-Gravity Experience</title>
+    <link rel="stylesheet" href="style.css">
+    <!-- Matter.js for Physics -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <!-- MediaPipe Hands and Drawing Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"
+        crossorigin="anonymous"></script>
+</head>
+
+<body>
+    <div id="container">
+        <!-- Video element for MediaPipe input (hidden) -->
+        <video id="input_video" style="display: none;"></video>
+        <!-- Canvas for rendering the experience -->
+        <canvas id="output_canvas"></canvas>
+
+        <!-- HUD -->
+        <div id="hud">
+            <div id="score-board">SCORE: <span id="score">0</span></div>
+            <div id="health-bar-container">
+                <div id="health-bar"></div>
+            </div>
+            <div id="instructions">
+                <p>🖐️ OPEN HAND: SHIELD (PUSH)</p>
+                <p>👌 PINCH: GRAVITY WELL (PULL)</p>
+            </div>
+        </div>
+
+        <!-- Game Over / Start Screen -->
+        <div id="game-screen" class="active">
+            <h1 class="glitch" data-text="GRAVITY DEFENDER">GRAVITY DEFENDER</h1>
+            <p>Protect the Core from the Asteroids.</p>
+            <button id="start-btn">INITIALIZE SYSTEM</button>
+        </div>
+
+        <div id="loading">Loading Neural Interface...</div>
+    </div>
+    <script src="script.js"></script>
+</body>
+
+</html>
