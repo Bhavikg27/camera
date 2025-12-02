@@ -76,6 +76,8 @@ function playSound(name) {
 let coreBody;
 const enemies = [];
 const particles = [];
+const powerups = [];
+const drawnLines = [];
 
 // --- Canvas & Quality Setup ---
 function resizeCanvas() {
@@ -99,6 +101,8 @@ function initGame() {
     Composite.clear(engine.world);
     enemies.length = 0;
     particles.length = 0;
+    powerups.length = 0;
+    drawnLines.length = 0;
     score = 0;
     health = 100;
     difficultyMultiplier = 1;
@@ -144,6 +148,39 @@ function spawnEnemy() {
     playSound('spawn');
 }
 
+function spawnPowerup() {
+    const edge = Math.floor(Math.random() * 4);
+    let x, y;
+    const size = 20;
+    const buffer = 50;
+
+    switch (edge) {
+        case 0: x = Math.random() * window.innerWidth; y = -buffer; break;
+        case 1: x = window.innerWidth + buffer; y = Math.random() * window.innerHeight; break;
+        case 2: x = Math.random() * window.innerWidth; y = window.innerHeight + buffer; break;
+        case 3: x = -buffer; y = Math.random() * window.innerHeight; break;
+    }
+
+    const type = Math.random() < 0.5 ? 'health' : 'shield';
+    const color = type === 'health' ? '#00ff00' : '#0000ff';
+
+    const powerup = Bodies.circle(x, y, size, {
+        label: 'powerup',
+        frictionAir: 0.01,
+        restitution: 0.8,
+        render: { fillStyle: color },
+        plugin: { type: type }
+    });
+
+    const dx = (window.innerWidth / 2) - x;
+    const dy = (window.innerHeight / 2) - y;
+    const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.001 * size);
+    Body.applyForce(powerup, { x: x, y: y }, force);
+
+    powerups.push(powerup);
+    Composite.add(engine.world, powerup);
+}
+
 function createExplosion(x, y, color) {
     for (let i = 0; i < 8; i++) {
         const particle = {
@@ -166,23 +203,72 @@ function updateGameLogic(timestamp) {
         lastSpawnTime = timestamp;
         spawnInterval = Math.max(500, spawnInterval * 0.98);
         difficultyMultiplier += 0.01;
+        
+        if (Math.random() < 0.2) spawnPowerup();
     }
 
     const corePos = coreBody.position;
-    enemies.forEach((enemy, index) => {
+    const coreRadius = coreBody.circleRadius;
+
+    // Enemies
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        const enemy = enemies[i];
         const dx = corePos.x - enemy.position.x;
         const dy = corePos.y - enemy.position.y;
         const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist < coreRadius + enemy.circleRadius) {
+            health -= 10;
+            playSound('damage');
+            createExplosion(enemy.position.x, enemy.position.y, '#ff0055');
+            Composite.remove(engine.world, enemy);
+            enemies.splice(i, 1);
+            
+            coreBody.render.fillStyle = '#ff0000';
+            setTimeout(() => { if (coreBody) coreBody.render.fillStyle = '#00ffcc'; }, 100);
+
+            if (health <= 0) gameOver();
+            updateUI();
+            continue;
+        }
 
         if (dist > 50) {
             const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.00005 * enemy.mass);
             if (enemy.position.x < -200 || enemy.position.x > window.innerWidth + 200 ||
                 enemy.position.y < -200 || enemy.position.y > window.innerHeight + 200) {
                 Composite.remove(engine.world, enemy);
-                enemies.splice(index, 1);
+                enemies.splice(i, 1);
             }
         }
-    });
+    }
+
+    // Powerups
+    for (let i = powerups.length - 1; i >= 0; i--) {
+        const p = powerups[i];
+        const dx = corePos.x - p.position.x;
+        const dy = corePos.y - p.position.y;
+        
+        const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.00005 * p.mass);
+        Body.applyForce(p, p.position, force);
+
+        if (p.position.x < -200 || p.position.x > window.innerWidth + 200 ||
+            p.position.y < -200 || p.position.y > window.innerHeight + 200) {
+            Composite.remove(engine.world, p);
+            powerups.splice(i, 1);
+        }
+    }
+    
+    // Drawn Lines
+    for (let i = drawnLines.length - 1; i >= 0; i--) {
+        const line = drawnLines[i];
+        line.life -= 0.01;
+        if (line.life <= 0) {
+            Composite.remove(engine.world, line.body);
+            drawnLines.splice(i, 1);
+        } else {
+            line.body.render.opacity = line.life;
+        }
+    }
 }
 
 function updateUI() {
@@ -224,37 +310,130 @@ const hands = new Hands({
 hands.setOptions({
     maxNumHands: 2,
     modelComplexity: 1,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5
+    minDetectionConfidence: 0.7, // Increased for better accuracy
+    minTrackingConfidence: 0.7
 });
 
+// Video Mapping State
+let videoMapping = {
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+    videoWidth: 1280,
+    videoHeight: 720
+};
+
+function calculateVideoMapping() {
+    const screenW = window.innerWidth;
+    const screenH = window.innerHeight;
+    const screenAspect = screenW / screenH;
+    const videoAspect = videoMapping.videoWidth / videoMapping.videoHeight;
+
+    if (screenAspect > videoAspect) {
+        // Screen is wider than video: Fit width, crop height
+        videoMapping.scale = screenW / videoMapping.videoWidth;
+        videoMapping.offsetX = 0;
+        videoMapping.offsetY = (screenH - (videoMapping.videoHeight * videoMapping.scale)) / 2;
+    } else {
+        // Screen is taller than video: Fit height, crop width
+        videoMapping.scale = screenH / videoMapping.videoHeight;
+        videoMapping.offsetX = (screenW - (videoMapping.videoWidth * videoMapping.scale)) / 2;
+        videoMapping.offsetY = 0;
+    }
+}
+
+window.addEventListener('resize', () => {
+    resizeCanvas();
+    calculateVideoMapping();
+});
+
+// Helper to map Normalized MediaPipe coords to Screen Coords
+function mapCoord(normX, normY) {
+    // 1. Mirror X (MediaPipe is 0..1 left-to-right, we want mirrored)
+    // If we mirror the video drawing, visual left is camera right.
+    // So x=0 (camera left) -> drawn at right side.
+    // Let's stick to standard mirroring logic:
+    // ScreenX = (1 - x) * scaledWidth + offsetX
+
+    const x = (1 - normX) * (videoMapping.videoWidth * videoMapping.scale) + videoMapping.offsetX;
+    const y = normY * (videoMapping.videoHeight * videoMapping.scale) + videoMapping.offsetY;
+
+    return { x, y };
+}
+
 hands.onResults((results) => {
+    // Update mapping if video size changes (rare, but good to have)
+    if (results.image.width !== videoMapping.videoWidth || results.image.height !== videoMapping.videoHeight) {
+        videoMapping.videoWidth = results.image.width;
+        videoMapping.videoHeight = results.image.height;
+        calculateVideoMapping();
+    }
+
     // Clear canvas
     canvasCtx.save();
     canvasCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-    // 1. Draw Video (Mirrored)
-    // We want the video to fill the screen.
-    // We are already scaled by DPR.
-    // To mirror: translate width, scale -1, 1.
+    // 1. Draw Video (Mirrored & Cropped/Scaled)
+    // We translate to the center, scale, then draw centered
+    // Actually, simpler: Translate by width, scale -1, 1 is standard mirror.
+    // But with our custom offset/scale, we need to be careful.
+    
+    // Let's draw it normally first, then think about mirror.
+    // Normal: drawImage(img, offsetX, offsetY, w * scale, h * scale)
+    // Mirror: translate(screenW, 0), scale(-1, 1) -> This flips the whole screen coordinate system.
+    // If we do that, drawing at x=0 puts it at screenW.
+    
+    canvasCtx.save();
     canvasCtx.translate(window.innerWidth, 0);
     canvasCtx.scale(-1, 1);
-    canvasCtx.drawImage(results.image, 0, 0, window.innerWidth, window.innerHeight);
-
-    // 2. Draw Hands (Still in mirrored context!)
-    if (results.multiHandLandmarks && gameState === 'PLAYING') {
-        for (const landmarks of results.multiHandLandmarks) {
-            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: 'rgba(0, 255, 204, 0.5)', lineWidth: 2 });
-            drawLandmarks(canvasCtx, landmarks, { color: '#00ffcc', lineWidth: 1, radius: 3 });
-        }
-    }
-
-    // Restore context for Game Objects (We want game objects to be drawn normally, NOT mirrored)
-    // Wait, if we draw game objects in a mirrored context, text/shapes might be flipped?
-    // Circles are fine. Text is not.
-    // Also, our coordinate system for physics is "Screen Space".
-    // If we interact with mirrored hands, we need to map the hand coordinates to screen space correctly.
+    
+    // Note: When mirrored, offsetX applies to the "right" side (which is visual left).
+    // We need to draw the image such that it covers the screen.
+    // The image width is videoWidth * scale.
+    // If we draw at offsetX, it might be negative (centering).
+    
+    canvasCtx.drawImage(
+        results.image, 
+        videoMapping.offsetX, 
+        videoMapping.offsetY, 
+        videoMapping.videoWidth * videoMapping.scale, 
+        videoMapping.videoHeight * videoMapping.scale
+    );
     canvasCtx.restore();
+
+    // 2. Draw Hands (Visual Debugging - Optional, but good for alignment check)
+    // We can't use standard drawConnectors easily because of the custom mapping + mirror.
+    // Let's draw our own simple skeleton to verify alignment.
+    
+    if (results.multiHandLandmarks && gameState === 'PLAYING') {
+        canvasCtx.save();
+        // We don't mirror here because mapCoord handles the mirroring logic (1-x)
+        
+        for (const landmarks of results.multiHandLandmarks) {
+            // Draw connections (simplified)
+            for (const connection of HAND_CONNECTIONS) {
+                const p1 = mapCoord(landmarks[connection[0]].x, landmarks[connection[0]].y);
+                const p2 = mapCoord(landmarks[connection[1]].x, landmarks[connection[1]].y);
+                
+                canvasCtx.beginPath();
+                canvasCtx.moveTo(p1.x, p1.y);
+                canvasCtx.lineTo(p2.x, p2.y);
+                canvasCtx.strokeStyle = 'rgba(0, 255, 204, 0.5)';
+                canvasCtx.lineWidth = 2;
+                canvasCtx.stroke();
+            }
+            
+            // Draw landmarks
+            for (const lm of landmarks) {
+                const p = mapCoord(lm.x, lm.y);
+                canvasCtx.beginPath();
+                canvasCtx.arc(p.x, p.y, 3, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = '#00ffcc';
+                canvasCtx.fill();
+            }
+        }
+        canvasCtx.restore();
+    }
 
     // 3. Game Loop Updates
     updateGameLogic(performance.now());
@@ -263,60 +442,88 @@ hands.onResults((results) => {
     // 4. Hand Interactions (Logic)
     if (results.multiHandLandmarks && gameState === 'PLAYING') {
         for (const landmarks of results.multiHandLandmarks) {
-            const indexTip = landmarks[8];
-            const thumbTip = landmarks[4];
-            const palm = landmarks[0];
+            const indexTip = mapCoord(landmarks[8].x, landmarks[8].y);
+            const thumbTip = mapCoord(landmarks[4].x, landmarks[4].y);
+            const middleTip = mapCoord(landmarks[12].x, landmarks[12].y);
+            const palm = mapCoord(landmarks[0].x, landmarks[0].y);
 
-            // Calculate Screen Coordinates
-            // Since we drew the video mirrored, the visual "Left" is the camera's "Right".
-            // MediaPipe x is 0..1 (Left..Right of camera image).
-            // If we mirror, x=0 (Camera Left) becomes Screen Right.
-            // So ScreenX = (1 - x) * width.
-
-            const palmX = (1 - palm.x) * window.innerWidth;
-            const palmY = palm.y * window.innerHeight;
-
-            const indexX = (1 - indexTip.x) * window.innerWidth;
-            const indexY = indexTip.y * window.innerHeight;
-
-            const thumbX = (1 - thumbTip.x) * window.innerWidth;
-            const thumbY = thumbTip.y * window.innerHeight;
-
-            const pinchDist = Math.hypot(indexX - thumbX, indexY - thumbY);
+            const pinchDist = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
             const isPinching = pinchDist < 50;
+            
+            // Pointing Detection: Index extended, Middle curled
+            const indexDist = Math.hypot(indexTip.x - palm.x, indexTip.y - palm.y);
+            const middleDist = Math.hypot(middleTip.x - palm.x, middleTip.y - palm.y);
+            const isPointing = indexDist > 100 && middleDist < 100;
 
             if (isPinching) {
-                // Visual Indicator (Drawn in normal context)
+                // Visual Indicator
                 canvasCtx.beginPath();
-                canvasCtx.arc(indexX, indexY, 30, 0, 2 * Math.PI);
+                canvasCtx.arc(indexTip.x, indexTip.y, 30, 0, 2 * Math.PI);
                 canvasCtx.strokeStyle = '#ff00ff';
                 canvasCtx.lineWidth = 3;
                 canvasCtx.stroke();
 
-                if (Math.random() < 0.1) playSound('grab'); // Limit sound frequency
+                if (Math.random() < 0.1) playSound('grab');
 
                 enemies.forEach(enemy => {
-                    const dx = indexX - enemy.position.x;
-                    const dy = indexY - enemy.position.y;
+                    const dx = indexTip.x - enemy.position.x;
+                    const dy = indexTip.y - enemy.position.y;
                     const dist = Math.sqrt(dx * dx + dy * dy);
                     if (dist < 300) {
                         const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.001 * enemy.mass);
                         Body.applyForce(enemy, enemy.position, force);
                     }
                 });
+                
+                // Collect Powerups
+                powerups.forEach((p, i) => {
+                    const dx = indexTip.x - p.position.x;
+                    const dy = indexTip.y - p.position.y;
+                    if (Math.sqrt(dx*dx + dy*dy) < 50) {
+                        if (p.plugin.type === 'health') {
+                            health = Math.min(100, health + 20);
+                        } else {
+                            // Shield: Push all enemies away
+                            enemies.forEach(e => {
+                                const push = Vector.mult(Vector.normalise({ x: e.position.x - indexTip.x, y: e.position.y - indexTip.y }), 0.05);
+                                Body.applyForce(e, e.position, push);
+                            });
+                        }
+                        Composite.remove(engine.world, p);
+                        powerups.splice(i, 1);
+                        playSound('grab');
+                        updateUI();
+                    }
+                });
 
+            } else if (isPointing) {
+                // Drawing Logic
+                canvasCtx.beginPath();
+                canvasCtx.arc(indexTip.x, indexTip.y, 10, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = '#ffff00';
+                canvasCtx.fill();
+                
+                if (Math.random() < 0.2) {
+                    const wall = Bodies.circle(indexTip.x, indexTip.y, 10, {
+                        isStatic: true,
+                        render: { fillStyle: '#ffff00' }
+                    });
+                    Composite.add(engine.world, wall);
+                    drawnLines.push({ body: wall, life: 1.0 });
+                }
+                
             } else {
                 // Visual Indicator
                 canvasCtx.beginPath();
-                canvasCtx.arc(palmX, palmY, 80, 0, 2 * Math.PI);
+                canvasCtx.arc(palm.x, palm.y, 80, 0, 2 * Math.PI);
                 canvasCtx.fillStyle = 'rgba(0, 255, 204, 0.2)';
                 canvasCtx.fill();
 
-                if (Math.random() < 0.05) playSound('push'); // Limit sound frequency
+                if (Math.random() < 0.05) playSound('push');
 
                 enemies.forEach(enemy => {
-                    const dx = enemy.position.x - palmX;
-                    const dy = enemy.position.y - palmY;
+                    const dx = enemy.position.x - palm.x;
+                    const dy = enemy.position.y - palm.y;
                     const dist = Math.sqrt(dx * dx + dy * dy);
                     if (dist < 150) {
                         const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.02 * enemy.mass);
@@ -346,6 +553,24 @@ hands.onResults((results) => {
         canvasCtx.lineWidth = 2;
         canvasCtx.fill();
         canvasCtx.stroke();
+    });
+    
+    // Render Powerups
+    powerups.forEach(p => {
+        canvasCtx.beginPath();
+        canvasCtx.arc(p.position.x, p.position.y, p.circleRadius, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = p.render.fillStyle;
+        canvasCtx.fill();
+        canvasCtx.strokeStyle = '#fff';
+        canvasCtx.stroke();
+    });
+    
+    // Render Drawn Lines
+    drawnLines.forEach(line => {
+        canvasCtx.beginPath();
+        canvasCtx.arc(line.body.position.x, line.body.position.y, line.body.circleRadius, 0, 2 * Math.PI);
+        canvasCtx.fillStyle = `rgba(255, 255, 0, ${line.life})`;
+        canvasCtx.fill();
     });
 
     for (let i = particles.length - 1; i >= 0; i--) {
