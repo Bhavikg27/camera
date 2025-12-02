@@ -12,6 +12,7 @@ const startBtn = document.getElementById('start-btn');
 let gameState = 'START'; // START, PLAYING, GAMEOVER
 let score = 0;
 let health = 100;
+let shieldEnergy = 100; // Anti-camping mechanic
 let lastSpawnTime = 0;
 let spawnInterval = 2000;
 let difficultyMultiplier = 1;
@@ -105,6 +106,7 @@ function initGame() {
     drawnLines.length = 0;
     score = 0;
     health = 100;
+    shieldEnergy = 100;
     difficultyMultiplier = 1;
     spawnInterval = 2000;
     updateUI();
@@ -121,7 +123,6 @@ function initGame() {
 function spawnEnemy() {
     const edge = Math.floor(Math.random() * 4);
     let x, y;
-    const size = Math.random() * 20 + 10;
     const buffer = 50;
 
     switch (edge) {
@@ -131,16 +132,44 @@ function spawnEnemy() {
         case 3: x = -buffer; y = Math.random() * window.innerHeight; break;
     }
 
+    // Enemy Types
+    const rand = Math.random();
+    let type = 'standard';
+    let size = 20;
+    let color = '#ff0055';
+    let speed = 0.002;
+    let mass = 1;
+
+    if (rand < 0.2) {
+        type = 'dasher';
+        size = 15;
+        color = '#ffcc00'; // Yellow
+        speed = 0.004; // Fast
+        mass = 0.5;
+    } else if (rand < 0.4) {
+        type = 'tank';
+        size = 40;
+        color = '#8800ff'; // Purple
+        speed = 0.0008; // Slow
+        mass = 3;
+    } else {
+        // Standard
+        size = Math.random() * 20 + 15;
+        speed = 0.002;
+    }
+
     const enemy = Bodies.circle(x, y, size, {
         label: 'enemy',
         frictionAir: 0.01,
         restitution: 0.8,
-        render: { fillStyle: '#ff0055' }
+        density: 0.001 * mass,
+        render: { fillStyle: color },
+        plugin: { type: type, speed: speed }
     });
 
     const dx = (window.innerWidth / 2) - x;
     const dy = (window.innerHeight / 2) - y;
-    const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.002 * size);
+    const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), speed * size * difficultyMultiplier);
     Body.applyForce(enemy, { x: x, y: y }, force);
 
     enemies.push(enemy);
@@ -202,9 +231,14 @@ function updateGameLogic(timestamp) {
         spawnEnemy();
         lastSpawnTime = timestamp;
         spawnInterval = Math.max(500, spawnInterval * 0.98);
-        difficultyMultiplier += 0.01;
-        
+        difficultyMultiplier += 0.005;
+
         if (Math.random() < 0.2) spawnPowerup();
+    }
+
+    // Shield Energy Regeneration
+    if (shieldEnergy < 100) {
+        shieldEnergy += 0.1;
     }
 
     const corePos = coreBody.position;
@@ -217,13 +251,20 @@ function updateGameLogic(timestamp) {
         const dy = corePos.y - enemy.position.y;
         const dist = Math.sqrt(dx * dx + dy * dy);
 
+        // Dynamic Damage Logic
         if (dist < coreRadius + enemy.circleRadius) {
-            health -= 10;
+            const speed = Vector.magnitude(enemy.velocity);
+            // Damage = Base(5) + (Mass * Speed * Factor)
+            // Tank: Mass 3, Speed low -> High damage
+            // Dasher: Mass 0.5, Speed high -> Med damage
+            const damage = Math.max(5, Math.floor(enemy.mass * speed * 8));
+
+            health -= damage;
             playSound('damage');
-            createExplosion(enemy.position.x, enemy.position.y, '#ff0055');
+            createExplosion(enemy.position.x, enemy.position.y, enemy.render.fillStyle);
             Composite.remove(engine.world, enemy);
             enemies.splice(i, 1);
-            
+
             coreBody.render.fillStyle = '#ff0000';
             setTimeout(() => { if (coreBody) coreBody.render.fillStyle = '#00ffcc'; }, 100);
 
@@ -234,6 +275,8 @@ function updateGameLogic(timestamp) {
 
         if (dist > 50) {
             const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.00005 * enemy.mass);
+            Body.applyForce(enemy, enemy.position, force);
+
             if (enemy.position.x < -200 || enemy.position.x > window.innerWidth + 200 ||
                 enemy.position.y < -200 || enemy.position.y > window.innerHeight + 200) {
                 Composite.remove(engine.world, enemy);
@@ -247,7 +290,7 @@ function updateGameLogic(timestamp) {
         const p = powerups[i];
         const dx = corePos.x - p.position.x;
         const dy = corePos.y - p.position.y;
-        
+
         const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.00005 * p.mass);
         Body.applyForce(p, p.position, force);
 
@@ -257,7 +300,7 @@ function updateGameLogic(timestamp) {
             powerups.splice(i, 1);
         }
     }
-    
+
     // Drawn Lines
     for (let i = drawnLines.length - 1; i >= 0; i--) {
         const line = drawnLines[i];
@@ -310,8 +353,8 @@ const hands = new Hands({
 hands.setOptions({
     maxNumHands: 2,
     modelComplexity: 1,
-    minDetectionConfidence: 0.7, // Increased for better accuracy
-    minTrackingConfidence: 0.7
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
 });
 
 // Video Mapping State
@@ -320,26 +363,35 @@ let videoMapping = {
     offsetX: 0,
     offsetY: 0,
     videoWidth: 1280,
-    videoHeight: 720
+    videoHeight: 720,
+    destW: 1280,
+    destH: 720
 };
 
 function calculateVideoMapping() {
     const screenW = window.innerWidth;
     const screenH = window.innerHeight;
     const screenAspect = screenW / screenH;
+
+    // Ensure we have valid video dimensions
+    if (!videoMapping.videoWidth || !videoMapping.videoHeight) return;
+
     const videoAspect = videoMapping.videoWidth / videoMapping.videoHeight;
 
     if (screenAspect > videoAspect) {
-        // Screen is wider than video: Fit width, crop height
+        // Screen is wider: Fit width
         videoMapping.scale = screenW / videoMapping.videoWidth;
-        videoMapping.offsetX = 0;
-        videoMapping.offsetY = (screenH - (videoMapping.videoHeight * videoMapping.scale)) / 2;
     } else {
-        // Screen is taller than video: Fit height, crop width
+        // Screen is taller: Fit height
         videoMapping.scale = screenH / videoMapping.videoHeight;
-        videoMapping.offsetX = (screenW - (videoMapping.videoWidth * videoMapping.scale)) / 2;
-        videoMapping.offsetY = 0;
     }
+
+    videoMapping.destW = videoMapping.videoWidth * videoMapping.scale;
+    videoMapping.destH = videoMapping.videoHeight * videoMapping.scale;
+
+    // Center the video (this produces negative offsets if video is larger than screen)
+    videoMapping.offsetX = (screenW - videoMapping.destW) / 2;
+    videoMapping.offsetY = (screenH - videoMapping.destH) / 2;
 }
 
 window.addEventListener('resize', () => {
@@ -349,72 +401,72 @@ window.addEventListener('resize', () => {
 
 // Helper to map Normalized MediaPipe coords to Screen Coords
 function mapCoord(normX, normY) {
-    // 1. Mirror X (MediaPipe is 0..1 left-to-right, we want mirrored)
-    // If we mirror the video drawing, visual left is camera right.
-    // So x=0 (camera left) -> drawn at right side.
-    // Let's stick to standard mirroring logic:
-    // ScreenX = (1 - x) * scaledWidth + offsetX
+    const screenX = window.innerWidth - (videoMapping.offsetX + normX * videoMapping.destW);
+    const screenY = videoMapping.offsetY + normY * videoMapping.destH;
 
-    const x = (1 - normX) * (videoMapping.videoWidth * videoMapping.scale) + videoMapping.offsetX;
-    const y = normY * (videoMapping.videoHeight * videoMapping.scale) + videoMapping.offsetY;
-
-    return { x, y };
+    return { x: screenX, y: screenY };
 }
 
+// Pause Logic
+const pauseBtn = document.getElementById('pause-btn');
+let isPaused = false;
+
+pauseBtn.addEventListener('click', () => {
+    isPaused = !isPaused;
+    pauseBtn.innerText = isPaused ? "RESUME" : "PAUSE";
+    if (isPaused) {
+        // Show paused state
+        canvasCtx.save();
+        canvasCtx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        canvasCtx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+        canvasCtx.fillStyle = '#fff';
+        canvasCtx.font = '40px Courier New';
+        canvasCtx.textAlign = 'center';
+        canvasCtx.fillText("PAUSED", window.innerWidth / 2, window.innerHeight / 2);
+        canvasCtx.restore();
+    }
+});
+
 hands.onResults((results) => {
-    // Update mapping if video size changes (rare, but good to have)
+    if (isPaused) return;
+
+    // Update mapping if video size changes
     if (results.image.width !== videoMapping.videoWidth || results.image.height !== videoMapping.videoHeight) {
         videoMapping.videoWidth = results.image.width;
         videoMapping.videoHeight = results.image.height;
         calculateVideoMapping();
     }
 
+    // Recalculate every frame to be safe against resizes/layout shifts
+    calculateVideoMapping();
+
     // Clear canvas
     canvasCtx.save();
     canvasCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
     // 1. Draw Video (Mirrored & Cropped/Scaled)
-    // We translate to the center, scale, then draw centered
-    // Actually, simpler: Translate by width, scale -1, 1 is standard mirror.
-    // But with our custom offset/scale, we need to be careful.
-    
-    // Let's draw it normally first, then think about mirror.
-    // Normal: drawImage(img, offsetX, offsetY, w * scale, h * scale)
-    // Mirror: translate(screenW, 0), scale(-1, 1) -> This flips the whole screen coordinate system.
-    // If we do that, drawing at x=0 puts it at screenW.
-    
     canvasCtx.save();
     canvasCtx.translate(window.innerWidth, 0);
     canvasCtx.scale(-1, 1);
-    
-    // Note: When mirrored, offsetX applies to the "right" side (which is visual left).
-    // We need to draw the image such that it covers the screen.
-    // The image width is videoWidth * scale.
-    // If we draw at offsetX, it might be negative (centering).
-    
+
+    // Draw using the calculated offsets and dimensions
     canvasCtx.drawImage(
-        results.image, 
-        videoMapping.offsetX, 
-        videoMapping.offsetY, 
-        videoMapping.videoWidth * videoMapping.scale, 
-        videoMapping.videoHeight * videoMapping.scale
+        results.image,
+        videoMapping.offsetX,
+        videoMapping.offsetY,
+        videoMapping.destW,
+        videoMapping.destH
     );
     canvasCtx.restore();
 
-    // 2. Draw Hands (Visual Debugging - Optional, but good for alignment check)
-    // We can't use standard drawConnectors easily because of the custom mapping + mirror.
-    // Let's draw our own simple skeleton to verify alignment.
-    
+    // 2. Draw Hands (Visual Debugging)
     if (results.multiHandLandmarks && gameState === 'PLAYING') {
         canvasCtx.save();
-        // We don't mirror here because mapCoord handles the mirroring logic (1-x)
-        
         for (const landmarks of results.multiHandLandmarks) {
-            // Draw connections (simplified)
             for (const connection of HAND_CONNECTIONS) {
                 const p1 = mapCoord(landmarks[connection[0]].x, landmarks[connection[0]].y);
                 const p2 = mapCoord(landmarks[connection[1]].x, landmarks[connection[1]].y);
-                
+
                 canvasCtx.beginPath();
                 canvasCtx.moveTo(p1.x, p1.y);
                 canvasCtx.lineTo(p2.x, p2.y);
@@ -422,8 +474,6 @@ hands.onResults((results) => {
                 canvasCtx.lineWidth = 2;
                 canvasCtx.stroke();
             }
-            
-            // Draw landmarks
             for (const lm of landmarks) {
                 const p = mapCoord(lm.x, lm.y);
                 canvasCtx.beginPath();
@@ -449,8 +499,7 @@ hands.onResults((results) => {
 
             const pinchDist = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
             const isPinching = pinchDist < 50;
-            
-            // Pointing Detection: Index extended, Middle curled
+
             const indexDist = Math.hypot(indexTip.x - palm.x, indexTip.y - palm.y);
             const middleDist = Math.hypot(middleTip.x - palm.x, middleTip.y - palm.y);
             const isPointing = indexDist > 100 && middleDist < 100;
@@ -474,12 +523,12 @@ hands.onResults((results) => {
                         Body.applyForce(enemy, enemy.position, force);
                     }
                 });
-                
+
                 // Collect Powerups
                 powerups.forEach((p, i) => {
                     const dx = indexTip.x - p.position.x;
                     const dy = indexTip.y - p.position.y;
-                    if (Math.sqrt(dx*dx + dy*dy) < 50) {
+                    if (Math.sqrt(dx * dx + dy * dy) < 50) {
                         if (p.plugin.type === 'health') {
                             health = Math.min(100, health + 20);
                         } else {
@@ -502,7 +551,7 @@ hands.onResults((results) => {
                 canvasCtx.arc(indexTip.x, indexTip.y, 10, 0, 2 * Math.PI);
                 canvasCtx.fillStyle = '#ffff00';
                 canvasCtx.fill();
-                
+
                 if (Math.random() < 0.2) {
                     const wall = Bodies.circle(indexTip.x, indexTip.y, 10, {
                         isStatic: true,
@@ -511,25 +560,40 @@ hands.onResults((results) => {
                     Composite.add(engine.world, wall);
                     drawnLines.push({ body: wall, life: 1.0 });
                 }
-                
+
             } else {
-                // Visual Indicator
+                // SHIELD (PUSH) - Modified for Anti-Camping
+
+                // Drain energy if using shield
+                shieldEnergy = Math.max(0, shieldEnergy - 0.5);
+
+                const shieldActive = shieldEnergy > 0;
+                const shieldColor = shieldActive ? `rgba(0, 255, 204, ${0.2 * (shieldEnergy / 100)})` : 'rgba(255, 0, 0, 0.2)';
+
                 canvasCtx.beginPath();
                 canvasCtx.arc(palm.x, palm.y, 80, 0, 2 * Math.PI);
-                canvasCtx.fillStyle = 'rgba(0, 255, 204, 0.2)';
+                canvasCtx.fillStyle = shieldColor;
                 canvasCtx.fill();
 
-                if (Math.random() < 0.05) playSound('push');
+                // Shield Energy Bar (Visual)
+                canvasCtx.fillStyle = '#fff';
+                canvasCtx.fillRect(palm.x - 40, palm.y + 90, 80, 5);
+                canvasCtx.fillStyle = shieldActive ? '#00ffcc' : '#ff0000';
+                canvasCtx.fillRect(palm.x - 40, palm.y + 90, 80 * (shieldEnergy / 100), 5);
 
-                enemies.forEach(enemy => {
-                    const dx = enemy.position.x - palm.x;
-                    const dy = enemy.position.y - palm.y;
-                    const dist = Math.sqrt(dx * dx + dy * dy);
-                    if (dist < 150) {
-                        const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.02 * enemy.mass);
-                        Body.applyForce(enemy, enemy.position, force);
-                    }
-                });
+                if (shieldActive) {
+                    if (Math.random() < 0.05) playSound('push');
+
+                    enemies.forEach(enemy => {
+                        const dx = enemy.position.x - palm.x;
+                        const dy = enemy.position.y - palm.y;
+                        const dist = Math.sqrt(dx * dx + dy * dy);
+                        if (dist < 150) {
+                            const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.02 * enemy.mass);
+                            Body.applyForce(enemy, enemy.position, force);
+                        }
+                    });
+                }
             }
         }
     }
@@ -548,13 +612,13 @@ hands.onResults((results) => {
     enemies.forEach(enemy => {
         canvasCtx.beginPath();
         canvasCtx.arc(enemy.position.x, enemy.position.y, enemy.circleRadius, 0, 2 * Math.PI);
-        canvasCtx.fillStyle = '#ff0055';
+        canvasCtx.fillStyle = enemy.render.fillStyle;
         canvasCtx.strokeStyle = '#fff';
         canvasCtx.lineWidth = 2;
         canvasCtx.fill();
         canvasCtx.stroke();
     });
-    
+
     // Render Powerups
     powerups.forEach(p => {
         canvasCtx.beginPath();
@@ -564,7 +628,7 @@ hands.onResults((results) => {
         canvasCtx.strokeStyle = '#fff';
         canvasCtx.stroke();
     });
-    
+
     // Render Drawn Lines
     drawnLines.forEach(line => {
         canvasCtx.beginPath();
