@@ -30,6 +30,48 @@ const engine = Engine.create();
 engine.world.gravity.y = 0;
 engine.world.gravity.x = 0;
 
+// --- Audio Setup ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const soundEnabled = true;
+
+const sounds = {
+    start: { type: 'sine', freq: 440, duration: 0.5, vol: 0.1 },
+    spawn: { type: 'triangle', freq: 150, duration: 0.2, vol: 0.05 },
+    push: { type: 'sawtooth', freq: 100, duration: 0.3, vol: 0.1, slide: -50 },
+    grab: { type: 'sine', freq: 800, duration: 0.1, vol: 0.1 },
+    explosion: { type: 'sawtooth', freq: 50, duration: 0.4, vol: 0.2, noise: true },
+    damage: { type: 'square', freq: 100, duration: 0.3, vol: 0.2, slide: -50 },
+    gameover: { type: 'sawtooth', freq: 50, duration: 2.0, vol: 0.3, slide: -20 }
+};
+
+function playSound(name) {
+    if (!soundEnabled || audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
+
+    const s = sounds[name];
+    if (!s) return;
+
+    const osc = audioCtx.createOscillator();
+    const gainNode = audioCtx.createGain();
+
+    osc.type = s.type;
+    osc.frequency.setValueAtTime(s.freq, audioCtx.currentTime);
+
+    if (s.slide) {
+        osc.frequency.linearRampToValueAtTime(Math.max(10, s.freq + s.slide), audioCtx.currentTime + s.duration);
+    }
+
+    gainNode.gain.setValueAtTime(s.vol, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + s.duration);
+
+    osc.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+
+    osc.start();
+    osc.stop(audioCtx.currentTime + s.duration);
+}
+
 // Entities
 let coreBody;
 const enemies = [];
@@ -99,6 +141,7 @@ function spawnEnemy() {
 
     enemies.push(enemy);
     Composite.add(engine.world, enemy);
+    playSound('spawn');
 }
 
 function createExplosion(x, y, color) {
@@ -133,25 +176,11 @@ function updateGameLogic(timestamp) {
 
         if (dist > 50) {
             const force = Vector.mult(Vector.normalise({ x: dx, y: dy }), 0.00005 * enemy.mass);
-            Body.applyForce(enemy, enemy.position, force);
-        }
-
-        if (Matter.Collision.collides(coreBody, enemy)) {
-            health -= 10;
-            createExplosion(enemy.position.x, enemy.position.y, '#ff0055');
-            Composite.remove(engine.world, enemy);
-            enemies.splice(index, 1);
-            updateUI();
-
-            if (health <= 0) {
-                gameOver();
+            if (enemy.position.x < -200 || enemy.position.x > window.innerWidth + 200 ||
+                enemy.position.y < -200 || enemy.position.y > window.innerHeight + 200) {
+                Composite.remove(engine.world, enemy);
+                enemies.splice(index, 1);
             }
-        }
-
-        if (enemy.position.x < -200 || enemy.position.x > window.innerWidth + 200 ||
-            enemy.position.y < -200 || enemy.position.y > window.innerHeight + 200) {
-            Composite.remove(engine.world, enemy);
-            enemies.splice(index, 1);
         }
     });
 }
@@ -163,6 +192,7 @@ function updateUI() {
 
 function gameOver() {
     gameState = 'GAMEOVER';
+    playSound('gameover');
     gameScreen.classList.remove('hidden');
     gameScreen.innerHTML = `
         <h1 class="glitch" data-text="GAME OVER">GAME OVER</h1>
@@ -176,6 +206,7 @@ function startGame() {
     gameState = 'PLAYING';
     gameScreen.classList.add('hidden');
     hud.style.display = 'block';
+    playSound('start');
     initGame();
 }
 
@@ -262,6 +293,8 @@ hands.onResults((results) => {
                 canvasCtx.lineWidth = 3;
                 canvasCtx.stroke();
 
+                if (Math.random() < 0.1) playSound('grab'); // Limit sound frequency
+
                 enemies.forEach(enemy => {
                     const dx = indexX - enemy.position.x;
                     const dy = indexY - enemy.position.y;
@@ -278,6 +311,8 @@ hands.onResults((results) => {
                 canvasCtx.arc(palmX, palmY, 80, 0, 2 * Math.PI);
                 canvasCtx.fillStyle = 'rgba(0, 255, 204, 0.2)';
                 canvasCtx.fill();
+
+                if (Math.random() < 0.05) playSound('push'); // Limit sound frequency
 
                 enemies.forEach(enemy => {
                     const dx = enemy.position.x - palmX;
